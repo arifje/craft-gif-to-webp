@@ -18,6 +18,10 @@ class DeleteUnusedGifAssetsJob extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return 'Deleting unused GIF assets';
+        return sprintf(
+            '%s unused GIF assets from usage snapshot #%s',
+            $this->hardDelete ? 'Permanently deleting' : 'Soft-deleting',
+            $this->runId
+        );
     }
 }

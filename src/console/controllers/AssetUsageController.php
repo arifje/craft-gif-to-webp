@@ -12,10 +12,11 @@ class AssetUsageController extends BaseCommandController
     public int $volumeId = 0;
     public int $runId = 0;
     public bool $hardDelete = false;
+    public bool $force = false;
 
     public function options($actionID): array
     {
-        return array_merge(parent::options($actionID), ['batchSize', 'volumeId', 'runId', 'hardDelete']);
+        return array_merge(parent::options($actionID), ['batchSize', 'volumeId', 'runId', 'hardDelete', 'force']);
     }
 
     public function actionScan(): int
@@ -68,6 +69,12 @@ class AssetUsageController extends BaseCommandController
 
     public function actionDeleteGhosts(): int
     {
+        if ($this->hardDelete && !$this->force) {
+            $this->stderr('Permanent deletion requires --force=1. Omit --hardDelete to use Craft trash.' . PHP_EOL);
+
+            return ExitCode::USAGE;
+        }
+
         $result = $this->assetUsage()->queueDeleteGhosts(
             $this->runId > 0 ? $this->runId : null,
             $this->batchSize > 0 ? $this->batchSize : AssetUsage::DEFAULT_DELETE_BATCH_SIZE,

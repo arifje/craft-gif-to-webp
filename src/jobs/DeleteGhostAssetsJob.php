@@ -18,6 +18,10 @@ class DeleteGhostAssetsJob extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return 'Deleting ghost assets';
+        return sprintf(
+            '%s ghost assets from usage snapshot #%s',
+            $this->hardDelete ? 'Permanently deleting' : 'Soft-deleting',
+            $this->runId
+        );
     }
 }

@@ -16,8 +16,8 @@ use craft\base\Model;
 use craft\base\Plugin;
 use craft\console\Application as ConsoleApplication;
 use craft\elements\Asset;
-use craft\events\RegisterComponentTypesEvent;
 use craft\events\ModelEvent;
+use craft\helpers\ElementHelper;
 use craft\services\Utilities;
 use craft\web\twig\variables\CraftVariable;
 use yii\base\Event;
@@ -53,8 +53,11 @@ class StorageOptimizer extends Plugin
 
         $this->registerTwigVariable();
         $this->registerUtility();
-        $this->registerAssetSaveHandler();
-        $this->registerElementReferenceRepairHandler();
+
+        if (!$this->isConsoleRequest()) {
+            $this->registerAssetSaveHandler();
+            $this->registerElementReferenceRepairHandler();
+        }
     }
 
     protected function createSettingsModel(): ?Model
@@ -83,10 +86,14 @@ class StorageOptimizer extends Plugin
 
     private function registerUtility(): void
     {
+        $eventName = defined(Utilities::class . '::EVENT_REGISTER_UTILITIES')
+            ? Utilities::EVENT_REGISTER_UTILITIES
+            : Utilities::EVENT_REGISTER_UTILITY_TYPES;
+
         Event::on(
             Utilities::class,
-            Utilities::EVENT_REGISTER_UTILITY_TYPES,
-            static function(RegisterComponentTypesEvent $event): void {
+            $eventName,
+            static function(Event $event): void {
                 $event->types[] = AssetOptimizer::class;
                 $event->types[] = GifUsage::class;
             }
@@ -135,7 +142,7 @@ class StorageOptimizer extends Plugin
             function(ModelEvent $event): void {
                 $element = $event->sender;
 
-                if (!$element instanceof Element || $element instanceof Asset || $element->id === null) {
+                if (!$element instanceof Element || !$this->shouldQueueReferenceRepair($element)) {
                     return;
                 }
 
@@ -164,5 +171,27 @@ class StorageOptimizer extends Plugin
                 }
             }
         );
+    }
+
+    private function shouldQueueReferenceRepair(Element $element): bool
+    {
+        if ($element instanceof Asset || $element->id === null) {
+            return false;
+        }
+
+        if (ElementHelper::isDraftOrRevision($element)) {
+            return false;
+        }
+
+        if ($element->resaving || $element->propagating) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function isConsoleRequest(): bool
+    {
+        return Craft::$app instanceof ConsoleApplication;
     }
 }

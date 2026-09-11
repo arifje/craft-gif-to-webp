@@ -16,6 +16,6 @@ class RepairElementReferencesJob extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return sprintf('Repairing GIF references for element #%s', $this->sourceElementId);
+        return sprintf('Repairing saved GIF asset-field references for element #%s', $this->sourceElementId);
     }
 }

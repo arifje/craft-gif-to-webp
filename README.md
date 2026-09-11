@@ -30,7 +30,9 @@ php craft plugin/install storage-optimizer
 - **Quality**, **method**, **minimize output size**, and **multithreading** options are passed to `gif2webp`.
 - **Skip WebP files that are not smaller**: enabled by default. If the generated WebP is the same size or larger than the source GIF, it is not saved and GIF references are not replaced. You can also require a minimum savings percentage.
 
-Asset-save conversion never runs inline. It only creates or updates a conversion state row and pushes a queue job. If reference replacement is enabled, relation updates happen inside that queue job after the WebP asset has been saved. The plugin also queues a short post-save repair for non-asset elements, so GIFs uploaded in unsaved entries or Matrix blocks can be swapped after Craft has written the field relations.
+Asset-save conversion never runs inline. It only creates or updates a conversion state row and pushes a queue job. Automatic save handlers are only registered for web requests; console resaves, migrations, and queue maintenance do not unexpectedly enqueue conversions or reference repairs. Reference repair also skips drafts, revisions, bulk resaves, and propagation passes.
+
+If reference replacement is enabled, relation updates happen inside the conversion queue job after the WebP asset has been saved and validated. The plugin also queues a short post-save repair for non-asset elements, so GIFs uploaded in unsaved entries or Matrix blocks can be swapped after Craft has written the field relations.
 
 ## Asset Optimizer
 
@@ -61,7 +63,7 @@ php craft storage-optimizer/asset-usage/cancel-delete-ghosts
 php craft storage-optimizer/asset-usage/clear
 ```
 
-Console cleanup also supports `--runId=123` to target a specific completed snapshot and `--hardDelete=1` when you intentionally want permanent deletion instead of Craft trash. Use `cancel-delete-ghosts` with optional `--runId=123` to stop an active cleanup snapshot; the current batch may finish, but no new batches will be queued.
+Console cleanup also supports `--runId=123` to target a specific completed snapshot. Permanent deletion requires both `--hardDelete=1` and `--force=1`; omit `--hardDelete` to use Craft trash. Use `cancel-delete-ghosts` with optional `--runId=123` to stop an active cleanup snapshot; the current batch may finish, but no new batches will be queued.
 
 ## GIF Usage Insights
 
@@ -93,7 +95,7 @@ php craft storage-optimizer/insights/cancel-delete-unused
 php craft storage-optimizer/insights/clear
 ```
 
-Console cleanup also supports `--runId=123` to target a specific completed snapshot and `--hardDelete=1` when you intentionally want permanent deletion instead of Craft trash. Use `cancel-delete-unused` with optional `--runId=123` to stop an active cleanup snapshot; the current batch may finish, but no new batches will be queued.
+Console cleanup also supports `--runId=123` to target a specific completed snapshot. Permanent deletion requires both `--hardDelete=1` and `--force=1`; omit `--hardDelete` to use Craft trash. Use `cancel-delete-unused` with optional `--runId=123` to stop an active cleanup snapshot; the current batch may finish, but no new batches will be queued.
 
 ## Console Commands
 
@@ -181,3 +183,25 @@ Available helpers:
 ## Conversion State
 
 The plugin stores conversion state in `{{%storage_optimizer_gif_conversions}}`, keyed by the source GIF asset ID. Usage snapshots are stored in `{{%storage_optimizer_gif_usage_*}}` and `{{%storage_optimizer_asset_usage_*}}` tables. This prevents duplicate active jobs for the same GIF and lets the plugin retry or verify conversions later.
+
+## Compatibility and Safeguards
+
+- Craft 4 utilities are registered with `Utilities::EVENT_REGISTER_UTILITY_TYPES`; Craft 5 utilities are registered with `Utilities::EVENT_REGISTER_UTILITIES`.
+- Conversion uses Craft asset APIs (`getCopyOfFile()` and `saveElement()` with `tempFilePath`) so local and remote filesystems go through Craft instead of direct storage paths.
+- The original GIF remains untouched. A generated WebP is saved as a sibling asset in the same volume/folder, and the conversion row stores the generated asset ID.
+- Same-name WebP siblings are not trusted as conversion output unless they are already linked by the plugin conversion row.
+- Generated WebP files must be non-empty, have a valid RIFF/WEBP container, and remain animated when the source GIF is animated before the conversion row or references are updated.
+- With **Skip WebP files that are not smaller** enabled, a WebP that is the same size or larger than the source GIF is discarded and no references are replaced.
+- Reference replacement updates Craft asset-field relations only. It does not do broad string replacement in rich-text fields, URLs, JSON blobs, drafts, or revisions.
+- Scan and cleanup batches use snapshot tables and Craft mutexes so duplicate queue jobs do not process the same snapshot batch concurrently.
+- Cleanup uses Craft soft delete from the Control Panel, re-checks live relations before each deletion, and protects plugin-generated WebP assets while their source GIF is active.
+
+## Testing
+
+Run the non-destructive smoke checks from the plugin repository:
+
+```bash
+php tests/compatibility-smoke.php
+```
+
+Full conversion and cleanup regression testing needs disposable Craft 4.4+ and Craft 5.x installations with isolated test volumes. Do not run scan, conversion, or cleanup tests against real project asset data. See `tests/README.md` for the live regression matrix.

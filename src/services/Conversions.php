@@ -74,12 +74,6 @@ class Conversions extends Component
             }
         }
 
-        $output = $this->findOutputAssetForSource($asset);
-
-        if ($output instanceof Asset && $this->outputIsAtLeastAsNewAsSource($output, $asset) && $this->outputAssetIsWorthUsing($asset, $output, 'webp')['keep']) {
-            return $output;
-        }
-
         return null;
     }
 
@@ -219,7 +213,7 @@ class Conversions extends Component
 
         if (!$force && $this->hasFreshOutput($record, $asset)) {
             $record = $this->getRecordById((int)$record['id']) ?? $record;
-            $outputAsset = !empty($record['outputAssetId']) ? $this->getAsset((int)$record['outputAssetId']) : $this->findOutputAssetForSource($asset);
+            $outputAsset = !empty($record['outputAssetId']) ? $this->getAsset((int)$record['outputAssetId']) : null;
             $replacement = $this->replaceAssetReferencesIfEnabled($asset, $outputAsset);
 
             return [
@@ -391,7 +385,7 @@ class Conversions extends Component
 
         if (!$force && $this->hasFreshOutput($record, $asset)) {
             $record = $this->getRecordById((int)$record['id']) ?? $record;
-            $outputAsset = !empty($record['outputAssetId']) ? $this->getAsset((int)$record['outputAssetId']) : $this->findOutputAssetForSource($asset);
+            $outputAsset = !empty($record['outputAssetId']) ? $this->getAsset((int)$record['outputAssetId']) : null;
             $replacement = $this->replaceAssetReferencesIfEnabled($asset, $outputAsset);
 
             $this->updateRecord((int)$record['id'], [
@@ -409,16 +403,17 @@ class Conversions extends Component
             ];
         }
 
-        $now = $this->now();
+        if (!$this->claimRecordForProcessing((int)$record['id'])) {
+            return [
+                'converted' => false,
+                'status' => self::STATUS_PROCESSING,
+                'message' => 'Conversion is already being processed by another job.',
+                'record' => $this->getRecordById((int)$record['id']),
+                'referencesReplaced' => 0,
+            ];
+        }
 
-        $this->updateRecord((int)$record['id'], [
-            'status' => self::STATUS_PROCESSING,
-            'attempts' => ((int)($record['attempts'] ?? 0)) + 1,
-            'startedAt' => $now,
-            'completedAt' => null,
-            'verifiedAt' => null,
-            'lastError' => null,
-        ]);
+        $record = $this->getRecordById((int)$record['id']) ?? $record;
 
         $sourceTemp = null;
         $webpTemp = null;
@@ -445,6 +440,8 @@ class Conversions extends Component
                     if (!is_file($webpTemp) || filesize($webpTemp) === 0) {
                         throw new \RuntimeException('gif2webp did not produce a WebP file.');
                     }
+
+                    $this->validateWebpOutput($sourceTemp, $webpTemp);
 
                     $sizeCheck = $this->generatedOutputIsWorthSaving($sourceTemp, $webpTemp, 'webp');
 
@@ -932,6 +929,38 @@ class Conversions extends Component
             ->execute();
     }
 
+    private function claimRecordForProcessing(int $recordId): bool
+    {
+        $statuses = [
+            self::STATUS_PENDING,
+            self::STATUS_QUEUED,
+            self::STATUS_COMPLETED,
+            self::STATUS_VERIFIED,
+            self::STATUS_SKIPPED,
+            self::STATUS_FAILED,
+            self::STATUS_MISSING,
+        ];
+
+        $now = $this->now();
+        $updated = Craft::$app->getDb()->createCommand()
+            ->update(self::TABLE, [
+                'status' => self::STATUS_PROCESSING,
+                'attempts' => new Expression('[[attempts]] + 1'),
+                'startedAt' => $now,
+                'completedAt' => null,
+                'verifiedAt' => null,
+                'lastError' => null,
+                'dateUpdated' => $now,
+            ], [
+                'and',
+                ['id' => $recordId],
+                ['status' => $statuses],
+            ])
+            ->execute();
+
+        return $updated === 1;
+    }
+
     private function markFailed(int $recordId, string $status, string $message): void
     {
         $this->updateRecord($recordId, [
@@ -999,10 +1028,6 @@ class Conversions extends Component
             $output = $this->getAsset((int)$record['outputAssetId']);
         }
 
-        if (!$output instanceof Asset) {
-            $output = $this->findOutputAssetForSource($asset);
-        }
-
         if (!$output instanceof Asset || strtolower($output->getExtension()) !== 'webp') {
             return null;
         }
@@ -1028,22 +1053,6 @@ class Conversions extends Component
     private function freshOutputStatus(array $record): string
     {
         return ($record['status'] ?? null) === self::STATUS_VERIFIED ? self::STATUS_VERIFIED : self::STATUS_COMPLETED;
-    }
-
-    private function findOutputAssetForSource(Asset $sourceAsset): ?Asset
-    {
-        if ($sourceAsset->folderId === null || $sourceAsset->volumeId === null) {
-            return null;
-        }
-
-        $asset = Asset::find()
-            ->volumeId($sourceAsset->volumeId)
-            ->folderId($sourceAsset->folderId)
-            ->filename($this->targetFilename($sourceAsset))
-            ->status(null)
-            ->one();
-
-        return $asset instanceof Asset ? $asset : null;
     }
 
     private function outputIsAtLeastAsNewAsSource(Asset $outputAsset, Asset $sourceAsset): bool
@@ -1086,7 +1095,12 @@ class Conversions extends Component
         $asset->filename = $filename;
         $asset->newFolderId = $sourceAsset->folderId;
         $asset->volumeId = $sourceAsset->volumeId;
+        $asset->uploaderId = $sourceAsset->uploaderId;
         $asset->avoidFilenameConflicts = true;
+
+        if (!empty($sourceAsset->title)) {
+            $asset->title = $sourceAsset->title;
+        }
 
         $this->savingGeneratedAsset = true;
 
@@ -1096,6 +1110,10 @@ class Conversions extends Component
             }
         } finally {
             $this->savingGeneratedAsset = false;
+        }
+
+        if ($asset->id === null || strtolower((string)$asset->getExtension()) !== 'webp') {
+            throw new \RuntimeException('Craft did not save the generated WebP asset correctly.');
         }
 
         return $asset;
@@ -1285,6 +1303,17 @@ class Conversions extends Component
         }
     }
 
+    private function validateWebpOutput(string $sourcePath, string $targetPath): void
+    {
+        if (!$this->webpFileLooksValid($targetPath)) {
+            throw new \RuntimeException('gif2webp did not produce a valid WebP file.');
+        }
+
+        if ($this->gifFileHasAnimation($sourcePath) && !$this->webpFileHasAnimation($targetPath)) {
+            throw new \RuntimeException('gif2webp produced a static WebP for an animated GIF.');
+        }
+    }
+
     private function inspectAssetAnimation(Asset $asset, string $type, callable $inspector): bool
     {
         $key = $type . ':' . $this->assetCacheKey($asset);
@@ -1365,6 +1394,26 @@ class Conversions extends Component
         }
 
         return false;
+    }
+
+    private function webpFileLooksValid(string $path): bool
+    {
+        $handle = fopen($path, 'rb');
+
+        if ($handle === false) {
+            return false;
+        }
+
+        try {
+            $header = fread($handle, 12);
+
+            return is_string($header)
+                && strlen($header) === 12
+                && substr($header, 0, 4) === 'RIFF'
+                && substr($header, 8, 4) === 'WEBP';
+        } finally {
+            fclose($handle);
+        }
     }
 
     private function gifFileHasAnimation(string $path): bool

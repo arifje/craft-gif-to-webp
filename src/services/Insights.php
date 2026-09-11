@@ -84,6 +84,26 @@ class Insights extends Component
 
     public function processRunBatch(int $runId, int $batchSize): array
     {
+        $lockName = sprintf('storage-optimizer:gif-scan:%s', $runId);
+
+        if (!$this->acquireMutex($lockName)) {
+            return [
+                'processed' => 0,
+                'queuedNext' => false,
+                'completed' => false,
+                'locked' => true,
+            ];
+        }
+
+        try {
+            return $this->processRunBatchLocked($runId, $batchSize);
+        } finally {
+            $this->releaseMutex($lockName);
+        }
+    }
+
+    private function processRunBatchLocked(int $runId, int $batchSize): array
+    {
         $run = $this->getRunById($runId);
 
         if ($run === null) {
@@ -303,6 +323,29 @@ class Insights extends Component
     }
 
     public function processDeleteUnusedBatch(int $runId, int $batchSize, bool $hardDelete = false): array
+    {
+        $lockName = sprintf('storage-optimizer:delete-unused-gifs:%s', $runId);
+
+        if (!$this->acquireMutex($lockName)) {
+            return [
+                'attempted' => 0,
+                'deleted' => 0,
+                'skipped' => 0,
+                'failed' => 0,
+                'queuedNext' => false,
+                'completed' => false,
+                'locked' => true,
+            ];
+        }
+
+        try {
+            return $this->processDeleteUnusedBatchLocked($runId, $batchSize, $hardDelete);
+        } finally {
+            $this->releaseMutex($lockName);
+        }
+    }
+
+    private function processDeleteUnusedBatchLocked(int $runId, int $batchSize, bool $hardDelete = false): array
     {
         $run = $this->getRunById($runId);
 
@@ -880,6 +923,32 @@ class Insights extends Component
         $run = $this->getRunById($runId);
 
         return $run !== null && $this->isDeleteActiveStatus($run['deleteStatus'] ?? null);
+    }
+
+    private function acquireMutex(string $name): bool
+    {
+        try {
+            return Craft::$app->getMutex()->acquire($name, 0);
+        } catch (\Throwable $e) {
+            Craft::warning(
+                sprintf('Could not acquire mutex %s: %s', $name, $e->getMessage()),
+                __METHOD__
+            );
+
+            return true;
+        }
+    }
+
+    private function releaseMutex(string $name): void
+    {
+        try {
+            Craft::$app->getMutex()->release($name);
+        } catch (\Throwable $e) {
+            Craft::warning(
+                sprintf('Could not release mutex %s: %s', $name, $e->getMessage()),
+                __METHOD__
+            );
+        }
     }
 
     private function isDeleteActiveStatus(?string $status): bool

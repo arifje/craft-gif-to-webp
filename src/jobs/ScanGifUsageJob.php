@@ -17,6 +17,6 @@ class ScanGifUsageJob extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return 'Scanning GIF asset usage';
+        return sprintf('Scanning GIF usage snapshot #%s', $this->runId);
     }
 }

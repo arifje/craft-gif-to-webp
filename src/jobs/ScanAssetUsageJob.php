@@ -17,6 +17,6 @@ class ScanAssetUsageJob extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return 'Scanning asset usage';
+        return sprintf('Scanning asset usage snapshot #%s', $this->runId);
     }
 }
